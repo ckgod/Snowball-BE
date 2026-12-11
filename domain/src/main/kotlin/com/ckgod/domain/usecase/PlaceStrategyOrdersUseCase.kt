@@ -2,9 +2,11 @@ package com.ckgod.domain.usecase
 
 import com.ckgod.domain.model.InvestmentStatus
 import com.ckgod.domain.model.OrderRequest
+import com.ckgod.domain.model.StrategyMode
 import com.ckgod.domain.model.TradeHistory
 import com.ckgod.domain.repository.AccountRepository
 import com.ckgod.domain.repository.InvestmentStatusRepository
+import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
 import com.ckgod.domain.strategy.OrderPlanner
@@ -23,6 +25,7 @@ class PlaceStrategyOrdersUseCase(
     private val investmentStatusRepository: InvestmentStatusRepository,
     private val tradeHistoryRepository: TradeHistoryRepository,
     private val rejectionChecker: OrderRejectionChecker,
+    private val priceHistoryRepository: StockPriceHistoryRepository,
     private val clock: Clock = systemKstClock
 ) {
     private val logger = LoggerFactory.getLogger(PlaceStrategyOrdersUseCase::class.java)
@@ -63,9 +66,15 @@ class PlaceStrategyOrdersUseCase(
         val currentQuantity = holding?.quantity?.toInt() ?: 0
         val currentAvgPrice = holding?.avgPrice ?: 0.0
 
-        val plan = OrderPlanner.plan(status, basePrice, marketPrice?.price?.toDoubleOrNull(), currentQuantity)
+        val resolved = status.resolveModeForOrder(basePrice)
+        if (resolved.mode != status.mode) {
+            logger.info("[PlaceStrategyOrders] [$ticker] 모드 전환: ${status.mode} -> ${resolved.mode} (T=${resolved.tValue}, 종가=$basePrice, 평단=${status.avgPrice})")
+        }
+        val recentCloses = if (resolved.mode == StrategyMode.REVERSE) recentCloses(ticker, basePrice) else emptyList()
+
+        val plan = OrderPlanner.plan(resolved, basePrice, currentQuantity, recentCloses)
         plan.notes.forEach { logger.info("[PlaceStrategyOrders] [$ticker] $it") }
-        logger.info("[PlaceStrategyOrders] [$ticker] 주문 계산 - 매수: ${plan.buyOrders.size}개, 매도: ${plan.sellOrders.size}개")
+        logger.info("[PlaceStrategyOrders] [$ticker] 주문 계산 - T: ${resolved.tValue}, 잔금: ${resolved.cash}, 매수: ${plan.buyOrders.size}개, 매도: ${plan.sellOrders.size}개")
 
         val submission = stockRepository.postOrder(plan.buyOrders, plan.sellOrders)
         logger.info("[PlaceStrategyOrders] [$ticker] 주문 전송 - 성공: ${submission.accepted.size}개, 실패: ${submission.rejected.size}개")
@@ -74,7 +83,7 @@ class PlaceStrategyOrdersUseCase(
             tradeHistoryRepository.save(
                 TradeHistory.of(
                     outcome = outcome,
-                    tValue = status.tValue,
+                    tValue = resolved.tValue,
                     sellAvgPrice = currentAvgPrice,
                     orderTime = LocalDateTime.now(clock)
                 )
@@ -89,7 +98,24 @@ class PlaceStrategyOrdersUseCase(
                 .onFailure { logger.error("[PlaceStrategyOrders] [$ticker] 거부 기록 실패 - $orderNo", it) }
         }
 
+        // 모드 전환과 리버스 진행 일수를 남긴다. 리버스 첫날(MOC)은 한 번만 나가야 한다
+        val reverseDays = if (resolved.mode == StrategyMode.REVERSE) resolved.reverseDays + 1 else 0
+        investmentStatusRepository.save(resolved.copy(reverseDays = reverseDays))
+
         return OrderResult(ticker, basePrice, plan.buyOrders, plan.sellOrders)
+    }
+
+    /**
+     * 리버스 별지점용 최근 종가 (오래된 순, 마지막이 직전 거래일).
+     * 가격 기록은 새벽에 모으므로 직전 거래일 종가가 아직 없을 수 있다. 그러면 KIS 전일 종가를 붙인다.
+     */
+    private suspend fun recentCloses(ticker: String, basePrice: Double): List<Double> {
+        val closes = runCatching { priceHistoryRepository.getRecentPrices(ticker, 10) }
+            .onFailure { logger.error("[PlaceStrategyOrders] [$ticker] 최근 가격 조회 실패", it) }
+            .getOrDefault(emptyList())
+            .sortedBy { it.date }
+            .map { it.close }
+        return if (closes.isEmpty() || kotlin.math.abs(closes.last() - basePrice) > 0.011) closes + basePrice else closes
     }
 
     data class OrderResult(

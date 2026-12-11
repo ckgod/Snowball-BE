@@ -1,5 +1,6 @@
 package com.ckgod.database
 
+import com.ckgod.domain.model.OrderRole
 import com.ckgod.domain.model.OrderSide
 import com.ckgod.domain.model.OrderStatus
 import com.ckgod.domain.model.OrderType
@@ -44,6 +45,7 @@ class TradeHistoryRepositoryImpl : TradeHistoryRepository {
             it[realizedPropitAmount] = history.realizedProfitAmount
             it[failReason] = history.failReason?.take(500)
             it[isManual] = history.isManual
+            it[orderRole] = history.role?.name
         } get TradeHistoryTable.id
 
         history.copy(id = id)
@@ -152,7 +154,8 @@ class TradeHistoryRepositoryImpl : TradeHistoryRepository {
             avgPrice = this[TradeHistoryTable.avgPrice],
             realizedProfitAmount = this[TradeHistoryTable.realizedPropitAmount],
             failReason = this[TradeHistoryTable.failReason],
-            isManual = this[TradeHistoryTable.isManual]
+            isManual = this[TradeHistoryTable.isManual],
+            role = this[TradeHistoryTable.orderRole]?.let { name -> OrderRole.entries.firstOrNull { it.name == name } }
         )
     }
 }

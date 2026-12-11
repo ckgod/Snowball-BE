@@ -2,22 +2,38 @@ package com.ckgod.domain.strategy
 
 import com.ckgod.domain.model.InvestmentStatus
 import com.ckgod.domain.model.OrderRequest
+import com.ckgod.domain.model.OrderRole
 import com.ckgod.domain.model.OrderSide
 import com.ckgod.domain.model.OrderType
 import com.ckgod.domain.model.TradePhase
-import com.ckgod.domain.utils.roundTo2Decimal
 import java.math.BigDecimal
 import java.math.RoundingMode
-import kotlin.math.abs
 
 /**
- * 무한매수법 하루치 주문 계산. 저장소·API 를 부르지 않고 상태와 가격만으로 주문 목록을 만든다.
+ * 무한매수법(V4.0) 하루치 주문 계산. 저장소·API 를 부르지 않고 상태와 가격만으로 주문 목록을 만든다.
  * 실주문(PlaceStrategyOrdersUseCase)과 백테스트가 같은 계산을 쓴다.
+ *
+ * 일반모드
+ * - 첫 매수(보유 0): 직전 종가 +15% (큰수) 에 1회분 LOC
+ * - 전반전: 1회분 절반은 별지점-0.01 LOC, 나머지는 평단 LOC
+ * - 후반전: 1회분 전액 별지점-0.01 LOC
+ * - 매도: 보유 1/4 별지점 LOC, 나머지 목표가 지정가
+ *
+ * 리버스모드
+ * - 첫날: 보유의 2/분할 (30분할 1/15) MOC 매도, 매수 없음
+ * - 둘째 날부터 별지점 = 직전 5거래일 종가 평균. 2/분할 을 별지점 LOC 매도, 잔금/4 를 별지점-0.01 LOC 매수
+ *
+ * 공통
+ * - 매수가가 직전 종가 +15% 를 넘으면 그 값으로 낮춘다 (큰수매수. 거래소가 현재가와 너무 먼 주문을 거부한다)
+ * - 본 매수 아래로 1주씩 사다리 4칸: k 번째 칸 = 매수 시도액 / (본 매수 수량 + k).
+ *   종가가 어느 칸까지 내려와도 그날 산 총액이 시도액과 거의 같아진다
  */
 object OrderPlanner {
 
+    const val LADDER_STEPS = 4
+
     /**
-     * @param notes 계산 중 기본 규칙에서 벗어난 조정(1주 강제 매수, LOC 상한 등). 실주문은 로그로 남긴다
+     * @param notes 계산 중 기본 규칙에서 벗어난 조정(큰수 적용 등). 실주문은 로그로 남긴다
      */
     data class Plan(
         val buyOrders: List<OrderRequest>,
@@ -26,281 +42,155 @@ object OrderPlanner {
     )
 
     /**
-     * @param basePrice 기준가 = 전일 정규장 종가
-     * @param livePrice 현재 호가. LOC 매수가 상한 계산에만 쓴다
+     * @param status 모드를 정한 상태 ([InvestmentStatus.resolveModeForOrder] 뒤)
+     * @param basePrice 직전 정규장 종가
      * @param currentQuantity 계좌의 실제 보유 수량
+     * @param recentCloses 직전 거래일까지의 종가 (오래된 순). 리버스모드 별지점(최근 5개 평균)에 쓴다
      */
-    fun plan(status: InvestmentStatus, basePrice: Double, livePrice: Double?, currentQuantity: Int): Plan {
-        val notes = mutableListOf<String>()
-        val sellOrders = generateSellOrders(status, currentQuantity)
-        // 매수가는 가장 낮은 매도가보다 1센트 아래로 둔다 (MOC 는 가격이 없어 제외)
-        val minSellPrice = sellOrders.filter { it.price > 0 }.minOfOrNull { it.price }
-        val locBuyCap = locBuyPriceCap(basePrice, livePrice)
-        val buyOrders = generateBuyOrders(
-            status = status,
-            basePrice = basePrice,
-            maxBuyPrice = minSellPrice?.let { it - 0.01 },
-            notes = notes
-        ).map { capLocBuyPrice(it, locBuyCap, notes) }
-        return Plan(buyOrders, sellOrders, notes)
-    }
-
-    /**
-     * LOC 매수가 상한.
-     *
-     * 미국 거래소는 호가보다 일정 비율(SOXL 기준 30%) 넘게 높은 매수 지정가를 접수 직후 거부한다.
-     * 주가가 평단·별% 기준가보다 크게 떨어지면 별%·평단 LOC 매수가가 이 한도를 넘어
-     * 매일 가장 큰 매수가 빠진다.
-     * LOC 는 종가에 체결되므로 상한으로 낮춰도 장중 상한 넘게 오르지 않는 한 결과가 같다.
-     *
-     * 기준은 전일 종가와 현재 호가 중 낮은 쪽이다 (프리장 하락 시 호가 기준으로 잘린다).
-     */
-    private fun locBuyPriceCap(basePrice: Double, livePrice: Double?): Double {
-        val reference = livePrice?.takeIf { it > 0.0 }?.let { minOf(it, basePrice) } ?: basePrice
-        // Double 곱셈 오차로 한 틱 내려가지 않게 (125.96 * 1.25 = 157.4499..) 십진수로 계산한다
-        return BigDecimal.valueOf(reference)
-            .multiply(BigDecimal.ONE + LOC_BUY_CAP_RATE)
-            .setScale(2, RoundingMode.FLOOR)
-            .toDouble()
-    }
-
-    private fun capLocBuyPrice(order: OrderRequest, cap: Double, notes: MutableList<String>): OrderRequest {
-        if (order.side != OrderSide.BUY || order.type != OrderType.LOC || order.price <= cap) return order
-        notes += "LOC 매수가 상한 적용: ${"%.2f".format(order.price)} -> ${"%.2f".format(cap)}"
-        return order.copy(price = cap)
-    }
-
-    /**
-     * 매수 주문 생성
-     *
-     * 현재 T값에 따라 매수 분배가 다름
-     *
-     * 1. 전반전 (StarMode에 따라 T <= division/2 또는 T <= division*2/3)
-     *    표준: 1회 매수액의 절반(halfAmount)은 별% LOC, 나머지 절반은 평단가(0%) LOC
-     *
-     *    [고가 종목 보완 — SOXL/TQQQ/FNGU 등 1주 단가가 halfAmount를 초과하는 케이스]
-     *    표준 로직대로 `starBuyQty = (halfAmount / starBuyPrice).toInt()` 만 쓰면
-     *    별% 매수가 1주가 halfAmount보다 비쌀 때 starBuyQty=0이 되어 별% LOC 주문이 누락된다.
-     *    매수 누락은 T값 정체 → starPercent 회복 지연 → 사이클 종료 불가의 악순환을 만들어
-     *    평가손실을 시간에 비례해 고착화시키므로, 1회 매수금 한도 내에서 다음 우선순위로 보완한다.
-     *    - Case A: 별% 1주 ≤ halfAmount       → halfAmount / starBuyPrice (표준)
-     *    - Case B: halfAmount < 별% 1주 ≤ oneTimeAmount → 별% 1주 강제 매수 (누락 방지)
-     *    - Case C: 별% 1주 > oneTimeAmount    → 별% 포기, 1회 매수금 전체를 평단가에 할당
-     *    어떤 경우든 평단가 LOC는 (1회 매수금 - 별% 사용액)을 남김없이 소진해 매수 기회를 최대화한다.
-     *
-     * 2. 후반전 (전반전 종료 후 ~ T < division - 1)
-     *    1회 매수액 전체를 별% LOC로 매수 시도
-     *
-     * 전후반 공통으로 크게 하락하는 경우를 대비해, 1회 정액 매수를 맞추기 위해 아래로 LOC 매수를 추가 시도한다.
-     *
-     * @param basePrice 기준가 = 직전 정규장 종가. 폭락 대비 LOC와 첫 진입 별% 계산의 기준.
-     * @param maxBuyPrice 최대 매수 가격 (매도 가격보다 낮게 설정)
-     */
-    private fun generateBuyOrders(
+    fun plan(
         status: InvestmentStatus,
         basePrice: Double,
-        maxBuyPrice: Double?,
-        notes: MutableList<String>
-    ): List<OrderRequest> {
-        val orders = mutableListOf<OrderRequest>()
+        currentQuantity: Int,
+        recentCloses: List<Double> = emptyList()
+    ): Plan {
+        val notes = mutableListOf<String>()
+        val bigPrice = floor2(basePrice * (1.0 + InvestmentStatus.BIG_BUY_RATE))
 
-        val rawStarBuyPrice = status.getBuyPrice(basePrice)
-
-        val starBuyPrice = if (maxBuyPrice != null && rawStarBuyPrice >= maxBuyPrice) {
-            maxBuyPrice.roundTo2Decimal()
+        return if (status.phase == TradePhase.REVERSE) {
+            planReverse(status, basePrice, bigPrice, currentQuantity, recentCloses, notes)
         } else {
-            rawStarBuyPrice
+            planNormal(status, bigPrice, currentQuantity, notes)
+        }
+    }
+
+    private fun planNormal(
+        status: InvestmentStatus,
+        bigPrice: Double,
+        currentQuantity: Int,
+        notes: MutableList<String>
+    ): Plan {
+        val amount = status.oneTimeAmount
+        val sells = mutableListOf<OrderRequest>()
+        val mains = mutableListOf<OrderRequest>()
+
+        if (currentQuantity == 0 || status.avgPrice == 0.0) {
+            addBuy(mains, status, bigPrice, (amount / bigPrice).toInt(), OrderRole.FIRST_BUY)
+            return Plan(mains + ladder(status, amount, mains), sells, notes)
         }
 
+        val quarterQty = currentQuantity / 4
+        val restQty = currentQuantity - quarterQty
+        if (quarterQty > 0) {
+            sells += order(status, OrderSide.SELL, OrderType.LOC, status.starSellPrice, quarterQty, OrderRole.QUARTER_SELL)
+        }
+        if (restQty > 0) {
+            sells += order(status, OrderSide.SELL, OrderType.LIMIT, status.targetSellPrice, restQty, OrderRole.TARGET_SELL)
+        }
+
+        val starPrice = capToBig(status.starBuyPrice, bigPrice, notes, "별지점")
         when (status.phase) {
             TradePhase.FRONT_HALF -> {
-                if (status.avgPrice > 0) {
-
-                    // 별% 수량: KDoc 의 Case A/B/C
-                    val halfAmount = status.oneTimeAmount / 2.0
-                    val starBuyQty = when {
-                        starBuyPrice <= halfAmount -> (halfAmount / starBuyPrice).toInt()
-                        starBuyPrice <= status.oneTimeAmount -> 1
-                        else -> 0
-                    }
-                    val usedAmountForStar = starBuyQty * starBuyPrice
-
-                    if (starBuyQty > 0) {
-                        if (starBuyPrice > halfAmount) {
-                            notes += "별% 1주 단가(${"%.2f".format(starBuyPrice)})가 halfAmount(${"%.2f".format(halfAmount)}) 초과 - 매수 누락 방지를 위해 1주 강제 매수"
-                        }
-                        orders.add(OrderRequest(
-                            ticker = status.ticker,
-                            exchange = status.exchange,
-                            side = OrderSide.BUY,
-                            type = OrderType.LOC,
-                            price = starBuyPrice,
-                            quantity = starBuyQty,
-                        ))
-                    } else {
-                        notes += "별% 1주 단가(${"%.2f".format(starBuyPrice)})가 1회 매수금(${"%.2f".format(status.oneTimeAmount)}) 초과 - 별% 매수 포기, 평단가에 전액 할당"
-                    }
-
-                    val remainAmount = status.oneTimeAmount - usedAmountForStar
-
-                    val avgBuyPrice = if (maxBuyPrice != null && status.avgPrice >= maxBuyPrice) {
-                        maxBuyPrice
-                    } else {
-                        status.avgPrice
-                    }.roundTo2Decimal()
-
-                    val avgBuyQty = (remainAmount / avgBuyPrice).toInt()
-
-                    if (avgBuyQty > 0) {
-                        orders.add(OrderRequest(
-                            ticker = status.ticker,
-                            exchange = status.exchange,
-                            side = OrderSide.BUY,
-                            type = OrderType.LOC,
-                            price = avgBuyPrice,
-                            quantity = avgBuyQty
-                        ))
-                    }
-                }
-                else {
-                    val starBuyQty = (status.oneTimeAmount / starBuyPrice).toInt()
-                    if (starBuyQty > 0) {
-                        orders.add(OrderRequest(
-                            ticker = status.ticker,
-                            exchange = status.exchange,
-                            side = OrderSide.BUY,
-                            type = OrderType.LOC,
-                            price = starBuyPrice,
-                            quantity = starBuyQty,
-                        ))
-                    }
-                }
+                val starQty = ((amount / 2.0) / starPrice).toInt()
+                addBuy(mains, status, starPrice, starQty, OrderRole.STAR_BUY)
+                // 별%가 0 에 가까우면 평단이 매도점과 겹칠 수 있어 매수점(별지점-0.01) 아래로 둔다
+                val avgPrice = capToBig(minOf(floor2(status.avgPrice), status.starBuyPrice), bigPrice, notes, "평단")
+                val avgQty = ((amount - starQty * starPrice) / avgPrice).toInt()
+                addBuy(mains, status, avgPrice, avgQty, OrderRole.AVG_BUY)
             }
-            TradePhase.BACK_HALF -> {
-                val fullBuyQty = (status.oneTimeAmount / starBuyPrice).toInt()
-                if (fullBuyQty > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.BUY,
-                        type = OrderType.LOC,
-                        price = starBuyPrice,
-                        quantity = fullBuyQty
-                    ))
-                }
-            }
-            else -> Unit
-        }
-
-        if (status.phase != TradePhase.QUARTER_MODE && status.oneTimeAmount > 0) {
-            val crashRates = listOf(0.07, 0.09, 0.12, 0.15)
-            crashRates.forEach { rate ->
-                if (status.starPercent < 0 && (rate * 100).toInt() < abs(status.starPercent.toInt())) {
-                    return@forEach
-                }
-
-                val rawCrashPrice = basePrice * (1.0 - rate)
-                val crashPrice = if (maxBuyPrice != null && rawCrashPrice >= maxBuyPrice) {
-                    notes += "폭락대비 매수가(-${(rate * 100).toInt()}%) 조정: ${"%.2f".format(rawCrashPrice)} -> ${"%.2f".format(maxBuyPrice)}"
-                    maxBuyPrice
-                } else {
-                    rawCrashPrice
-                }.roundTo2Decimal()
-
-                if (crashPrice > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.BUY,
-                        type = OrderType.LOC,
-                        price = crashPrice,
-                        quantity = 1,
-                        crashRate = rate
-                    ))
-                }
+            else -> {
+                addBuy(mains, status, starPrice, (amount / starPrice).toInt(), OrderRole.STAR_BUY)
             }
         }
+        return Plan(mains + ladder(status, amount, mains), sells, notes)
+    }
 
-        return orders
+    private fun planReverse(
+        status: InvestmentStatus,
+        basePrice: Double,
+        bigPrice: Double,
+        currentQuantity: Int,
+        recentCloses: List<Double>,
+        notes: MutableList<String>
+    ): Plan {
+        val sellQty = currentQuantity * 2 / status.division
+        if (status.reverseDays == 0) {
+            notes += "리버스모드 첫날 - MOC 매도 ${sellQty}주, 매수 없음"
+            val sells = if (sellQty > 0) {
+                listOf(order(status, OrderSide.SELL, OrderType.MOC, 0.0, sellQty, OrderRole.REVERSE_MOC))
+            } else emptyList()
+            return Plan(emptyList(), sells, notes)
+        }
+
+        val closes = recentCloses.takeLast(5)
+        val starPoint = if (closes.isNotEmpty()) {
+            BigDecimal.valueOf(closes.average()).setScale(2, RoundingMode.HALF_UP).toDouble()
+        } else {
+            notes += "최근 종가 기록 없음 - 직전 종가로 별지점 대신함"
+            basePrice
+        }
+        notes += "리버스 별지점(최근 ${closes.size}일 종가 평균): $starPoint"
+
+        val sells = if (sellQty > 0) {
+            listOf(order(status, OrderSide.SELL, OrderType.LOC, starPoint, sellQty, OrderRole.REVERSE_SELL))
+        } else emptyList()
+
+        val amount = status.reverseBuyAmount
+        val buyPrice = capToBig(floor2(starPoint - 0.01), bigPrice, notes, "리버스 별지점")
+        val mains = mutableListOf<OrderRequest>()
+        addBuy(mains, status, buyPrice, (amount / buyPrice).toInt(), OrderRole.REVERSE_BUY)
+        return Plan(mains + ladder(status, amount, mains), sells, notes)
     }
 
     /**
-     * 매도 주문 생성
-     *
-     * 전반전·후반전 (T < division - 1)
-     * - 보유 수량의 1/4 을 별% LOC 매도
-     * - 나머지 3/4 를 목표가(targetRate) 지정가 매도
-     *
-     * 쿼터모드 (division - 1 <= T < division)
-     * - 보유 수량의 1/4 을 MOC 매도 (쿼터 손절)
-     * - 나머지 3/4 를 목표가(targetRate) 지정가 매도
+     * 본 매수 아래 1주씩 [LADDER_STEPS] 칸. 칸 가격 = 시도액 / (본 매수 수량 + k), 센트 아래 버림.
+     * 본 매수가 둘(전반전)이면 낮은 쪽보다 아래인 칸만 쓴다.
      */
-    private fun generateSellOrders(
-        status: InvestmentStatus,
-        currentQuantity: Int,
-    ): List<OrderRequest> {
-        if (currentQuantity == 0 || status.avgPrice == 0.0) {
-            return emptyList()
-        }
-
-        val orders = mutableListOf<OrderRequest>()
-
-        val quarterQty = (currentQuantity / 4.0).toInt()
-        val threeQuarterQty = currentQuantity - quarterQty
-
-        when(status.phase) {
-            TradePhase.FRONT_HALF, TradePhase.BACK_HALF -> {
-                if (quarterQty > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.SELL,
-                        type = OrderType.LOC,
-                        price = status.starSellPrice,
-                        quantity = quarterQty
-                    ))
-                }
-
-                if (threeQuarterQty > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.SELL,
-                        type = OrderType.LIMIT,
-                        price = status.targetSellPrice,
-                        quantity = threeQuarterQty
-                    ))
-                }
+    private fun ladder(status: InvestmentStatus, amount: Double, mains: List<OrderRequest>): List<OrderRequest> {
+        if (amount <= 0.0) return emptyList()
+        val baseQty = mains.sumOf { it.quantity }
+        val lowestMain = mains.minOfOrNull { it.price } ?: Double.MAX_VALUE
+        val steps = mutableListOf<OrderRequest>()
+        var k = 1
+        while (steps.size < LADDER_STEPS && k <= LADDER_STEPS + 20) {
+            val price = floor2(amount / (baseQty + k))
+            if (price > 0.0 && price < lowestMain) {
+                steps += order(status, OrderSide.BUY, OrderType.LOC, price, 1, OrderRole.LADDER_BUY)
             }
-            TradePhase.QUARTER_MODE -> {
-                if (quarterQty > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.SELL,
-                        type = OrderType.MOC,
-                        price = 0.0,
-                        quantity = quarterQty
-                    ))
-                }
-
-                if (threeQuarterQty > 0) {
-                    orders.add(OrderRequest(
-                        ticker = status.ticker,
-                        exchange = status.exchange,
-                        side = OrderSide.SELL,
-                        type = OrderType.LIMIT,
-                        price = status.targetSellPrice,
-                        quantity = threeQuarterQty
-                    ))
-                }
-            }
-            else -> Unit
+            k++
         }
-
-        return orders
+        return steps
     }
 
-    /** 거래소 한도(30%)보다 여유를 둔다. 프리장 호가가 주문 사이에 움직여도 걸리지 않게 */
-    private val LOC_BUY_CAP_RATE: BigDecimal = BigDecimal("0.25")
+    private fun addBuy(target: MutableList<OrderRequest>, status: InvestmentStatus, price: Double, qty: Int, role: OrderRole) {
+        if (qty > 0 && price > 0.0) {
+            target += order(status, OrderSide.BUY, OrderType.LOC, price, qty, role)
+        }
+    }
+
+    private fun capToBig(price: Double, bigPrice: Double, notes: MutableList<String>, label: String): Double {
+        if (price <= bigPrice) return price
+        notes += "$label 매수가 큰수 적용: ${"%.2f".format(price)} -> ${"%.2f".format(bigPrice)}"
+        return bigPrice
+    }
+
+    private fun order(
+        status: InvestmentStatus,
+        side: OrderSide,
+        type: OrderType,
+        price: Double,
+        qty: Int,
+        role: OrderRole
+    ) = OrderRequest(
+        ticker = status.ticker,
+        exchange = status.exchange,
+        side = side,
+        type = type,
+        price = price,
+        quantity = qty,
+        role = role
+    )
+
+    /** 센트 아래 버림. Double 곱셈·나눗셈 오차로 한 틱 내려가지 않게 십진수로 자른다 */
+    private fun floor2(value: Double): Double =
+        BigDecimal.valueOf(value).setScale(2, RoundingMode.FLOOR).toDouble()
 }
