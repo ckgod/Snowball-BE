@@ -17,7 +17,7 @@ val useCaseModule = module {
 
     single<OrderRejectionChecker> { OrderRejectionChecker(get()) }
 
-    single<PlaceStrategyOrdersUseCase> { PlaceStrategyOrdersUseCase(get(), get(), get(), get(), get()) }
+    single<PlaceStrategyOrdersUseCase> { PlaceStrategyOrdersUseCase(get(), get(), get(), get(), get(), get()) }
 
     single<GetStockPriceHistoryUseCase> { GetStockPriceHistoryUseCase(get()) }
 
