@@ -7,6 +7,7 @@ import com.ckgod.domain.repository.AccountRepository
 import com.ckgod.domain.repository.ExecutionRepository
 import com.ckgod.domain.repository.InvestmentStatusRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
+import com.ckgod.domain.strategy.StrategySettlement
 import com.ckgod.domain.utils.systemKstClock
 import com.ckgod.domain.utils.toKisDate
 import org.slf4j.LoggerFactory
@@ -96,12 +97,11 @@ class SyncStrategyUseCase(
         val avgPrice = balance?.avgPrice ?: 0.0
         val quantity = balance?.quantity?.toInt() ?: 0
 
-        val dailyProfit = historyRepository.findByOrderDate(ticker, orderDate).sumOf { history ->
-            history.realizedProfitAmount
-        }
+        val dayOrders = historyRepository.findByOrderDate(ticker, orderDate)
+        val dailyProfit = dayOrders.sumOf { history -> history.realizedProfitAmount }
         logger.info("[SyncStrategy] [$ticker] 일일 수익: $dailyProfit")
 
-        val updatedStatus = currentStatus.updateFromAccount(
+        val accountUpdated = currentStatus.updateFromAccount(
             name = balance?.name,
             totalInvested = totalInvested,
             avgPrice = avgPrice,
@@ -109,10 +109,12 @@ class SyncStrategyUseCase(
             dailyProfit = dailyProfit,
             updatedAt = LocalDateTime.now(clock)
         )
+        // T·잔금은 체결된 전략 주문의 역할로 갱신한다 (V4.0)
+        val updatedStatus = StrategySettlement.settle(accountUpdated, dayOrders, orderDate.toString())
 
         try {
             investmentStatusRepository.save(updatedStatus)
-            logger.info("[SyncStrategy] [$ticker] 정산 완료 - T값: ${"%.2f".format(updatedStatus.tValue)}, 별%: ${"%.2f".format(updatedStatus.starPercent)}%")
+            logger.info("[SyncStrategy] [$ticker] 정산 완료 - T값: ${"%.4f".format(updatedStatus.tValue)}, 잔금: ${"%.2f".format(updatedStatus.cash)}, 별%: ${"%.2f".format(updatedStatus.starPercent)}%")
         } catch (e: Exception) {
             logger.error("[SyncStrategy] [$ticker] DB 저장 실패", e)
             throw e

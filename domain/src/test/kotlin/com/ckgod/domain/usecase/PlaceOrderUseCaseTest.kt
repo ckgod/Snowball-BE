@@ -53,7 +53,7 @@ class PlaceOrderUseCaseTest {
         val statuses = BacktestInvestmentStatusRepository().apply {
             initialize(
                 InvestmentStatus(
-                    ticker = "SOXL", totalInvested = 1000.0, oneTimeAmount = 100.0, initialCapital = 3000.0,
+                    ticker = "SOXL", totalInvested = 1000.0, initialCapital = 3000.0, tValue = 10.0, cash = 2000.0,
                     avgPrice = 50.0, targetRate = 20.0, realizedTotalProfit = 0.0, updatedAt = ""
                 )
             )

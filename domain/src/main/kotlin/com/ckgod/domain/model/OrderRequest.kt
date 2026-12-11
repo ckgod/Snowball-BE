@@ -7,12 +7,33 @@ data class OrderRequest(
     val type: OrderType,
     val price: Double,
     val quantity: Int,
-    val crashRate: Double? = null
+    val crashRate: Double? = null,
+    val role: OrderRole? = null      // 전략 주문의 역할. 수동 주문은 null
 ) {
     init {
         require(ticker.isNotBlank()) { "ticker must not be blank" }
         require(quantity > 0) { "quantity must be positive" }
     }
+}
+
+/**
+ * 전략 주문의 역할. 새벽 정산이 체결된 역할을 보고 T 를 갱신한다 ([StrategySettlement]).
+ */
+enum class OrderRole {
+    FIRST_BUY,      // 새 사이클 첫 매수 (큰수)
+    STAR_BUY,       // 별지점 LOC 매수 (전반전 절반 / 후반전 전액)
+    AVG_BUY,        // 평단 LOC 매수 (전반전 절반)
+    LADDER_BUY,     // 큰수 사다리 1주 매수. 하루 매수 총액을 1회분에 맞추는 보조라 T 에 따로 세지 않는다
+    QUARTER_SELL,   // 보유 1/4 별지점 LOC 매도
+    TARGET_SELL,    // 나머지 목표가 지정가 매도
+    REVERSE_MOC,    // 리버스 첫날 MOC 매도
+    REVERSE_SELL,   // 리버스 별지점 LOC 매도
+    REVERSE_BUY;    // 리버스 잔금/4 LOC 매수
+
+    val isReverse: Boolean get() = this == REVERSE_MOC || this == REVERSE_SELL || this == REVERSE_BUY
+
+    /** 하루 1회분을 이루는 본 매수 (사다리 제외) */
+    val isMainBuy: Boolean get() = this == FIRST_BUY || this == STAR_BUY || this == AVG_BUY
 }
 
 enum class OrderSide {

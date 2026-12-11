@@ -6,6 +6,7 @@ import com.ckgod.domain.backtest.BacktestTradeHistoryRepository
 import com.ckgod.domain.model.*
 import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.strategy.OrderPlanner
+import com.ckgod.domain.strategy.StrategySettlement
 import com.ckgod.domain.utils.roundTo2Decimal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -52,7 +53,6 @@ class BacktestUseCase(
             ticker = request.ticker,
             fullName = request.ticker,
             totalInvested = 0.0,
-            oneTimeAmount = request.oneTimeAmount,
             initialCapital = request.initialCapital,
             division = request.division,
             avgPrice = 0.0,
@@ -60,7 +60,8 @@ class BacktestUseCase(
             targetRate = request.targetRate,
             realizedTotalProfit = 0.0,
             updatedAt = request.startDate.toString(),
-            starMode = request.starMode
+            starMode = request.starMode,
+            cash = request.initialCapital
         )
         backtestStatusRepo.initialize(initialStatus)
 
@@ -77,9 +78,9 @@ class BacktestUseCase(
             val pendingOrders = backtestHistoryRepo.findPendingOrders()
             if (pendingOrders.isNotEmpty()) {
                 val fillResults = simulateFills(pendingOrders, today)
+                val statusBeforeFills = backtestStatusRepo.get(request.ticker)!!
+                var dailyProfit = 0.0
                 fillResults.forEach { (history, filledPrice) ->
-                    val currentStatus = backtestStatusRepo.get(request.ticker)!!
-
                     if (history.orderSide == OrderSide.BUY) {
                         val cost = (history.orderQuantity * filledPrice).roundTo2Decimal()
                         if (!backtestAccountRepo.deductCash(cost)) {
@@ -108,8 +109,6 @@ class BacktestUseCase(
                     val currentAvgPrice = holding?.avgPrice ?: 0.0
                     val currentInvested = holding?.investedAmount ?: 0.0
 
-                    var dailyProfit = 0.0
-
                     if (history.orderSide == OrderSide.BUY) {
                         val newQty = currentQty + history.orderQuantity
                         val newInvested = currentInvested + (history.orderQuantity * filledPrice)
@@ -118,23 +117,12 @@ class BacktestUseCase(
                     } else {
                         val newQty = currentQty - history.orderQuantity
                         val newInvested = if (newQty > 0) currentAvgPrice * newQty else 0.0
-                        dailyProfit = (filledPrice - currentAvgPrice) * history.orderQuantity
+                        dailyProfit += (filledPrice - currentAvgPrice) * history.orderQuantity
                         backtestAccountRepo.updateHolding(
                             request.ticker, newQty, currentAvgPrice, newInvested
                         )
                         backtestAccountRepo.addCash((history.orderQuantity * filledPrice).roundTo2Decimal())
                     }
-
-                    val updatedHolding = backtestAccountRepo.getHolding(request.ticker)
-                    val updatedStatus = currentStatus.updateFromAccount(
-                        name = request.ticker,
-                        totalInvested = updatedHolding?.investedAmount ?: 0.0,
-                        avgPrice = updatedHolding?.avgPrice ?: 0.0,
-                        quantity = updatedHolding?.quantity?.toInt() ?: 0,
-                        dailyProfit = dailyProfit,
-                        updatedAt = java.time.LocalDateTime.now()
-                    )
-                    backtestStatusRepo.save(updatedStatus)
 
                     filledOrders++
                     backtestTrades.add(
@@ -145,7 +133,7 @@ class BacktestUseCase(
                             orderPrice = history.orderPrice,
                             filledPrice = filledPrice,
                             quantity = history.orderQuantity,
-                            tValue = currentStatus.tValue,
+                            tValue = statusBeforeFills.tValue,
                             crashRate = history.crashRate
                         )
                     )
@@ -163,22 +151,38 @@ class BacktestUseCase(
                         )
                     }
                 }
+
+                // 실정산과 같이 하루치 체결을 모아 보유·T·잔금을 한 번에 갱신한다
+                val updatedHolding = backtestAccountRepo.getHolding(request.ticker)
+                val accountUpdated = statusBeforeFills.updateFromAccount(
+                    name = request.ticker,
+                    totalInvested = updatedHolding?.investedAmount ?: 0.0,
+                    avgPrice = updatedHolding?.avgPrice ?: 0.0,
+                    quantity = updatedHolding?.quantity?.toInt() ?: 0,
+                    dailyProfit = dailyProfit,
+                    updatedAt = java.time.LocalDateTime.now()
+                )
+                val dayOrders = pendingOrders.mapNotNull { backtestHistoryRepo.findByOrderNo(it.orderNo) }
+                backtestStatusRepo.save(StrategySettlement.settle(accountUpdated, dayOrders, today.date.toString()))
             }
 
             val currentStatus = backtestStatusRepo.get(request.ticker)
-            if (currentStatus != null && currentStatus.phase != TradePhase.EXHAUSTED) {
+            if (currentStatus != null) {
                 val holding = backtestAccountRepo.getHolding(request.ticker)
                 // D일에 낸 주문은 D+1일에 체결되므로 D일 종가가 기준가다
+                val resolved = currentStatus.resolveModeForOrder(today.close)
                 val plan = OrderPlanner.plan(
-                    status = currentStatus,
+                    status = resolved,
                     basePrice = today.close,
-                    livePrice = today.close,
-                    currentQuantity = holding?.quantity?.toInt() ?: 0
+                    currentQuantity = holding?.quantity?.toInt() ?: 0,
+                    recentCloses = priceData.subList(maxOf(0, i - 4), i + 1).map { it.close }
                 )
+                val reverseDays = if (resolved.mode == StrategyMode.REVERSE) resolved.reverseDays + 1 else 0
+                backtestStatusRepo.save(resolved.copy(reverseDays = reverseDays))
                 val sellAvgPrice = holding?.avgPrice ?: 0.0
                 (plan.sellOrders + plan.buyOrders).forEach { order ->
                     val accepted = OrderResponse(order, orderNo = "BT-${orderSequence++}", orderTime = today.date.toString())
-                    backtestHistoryRepo.save(TradeHistory.of(accepted, currentStatus.tValue, sellAvgPrice, java.time.LocalDateTime.now()))
+                    backtestHistoryRepo.save(TradeHistory.of(accepted, resolved.tValue, sellAvgPrice, java.time.LocalDateTime.now()))
                 }
                 totalOrders += plan.buyOrders.size + plan.sellOrders.size
             }

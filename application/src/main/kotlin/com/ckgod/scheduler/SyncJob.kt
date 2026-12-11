@@ -35,7 +35,9 @@ class SyncJob(
                     logger.info("""
                         [${result.ticker}] 정산 완료:
                           - T값: ${result.before.tValue} → ${result.after.tValue}
+                          - 잔금: ${result.before.cash} → ${result.after.cash}
                           - 1회매수금: ${result.before.oneTimeAmount} → ${result.after.oneTimeAmount}
+                          - 모드: ${result.after.mode}
                           - 별%: ${result.after.starPercent}%
                           - 평단가: ${result.after.avgPrice}
                           - 일일수익: ${result.dailyProfit}

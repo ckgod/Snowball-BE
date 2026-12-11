@@ -40,8 +40,8 @@ object InvestmentStatusMapper {
         val tradePhase = when(status.phase) {
             DomainPhase.FRONT_HALF -> PresentationPhase.FIRST_HALF
             DomainPhase.BACK_HALF -> PresentationPhase.BACK_HALF
-            DomainPhase.QUARTER_MODE -> PresentationPhase.QUARTER_MODE
-            DomainPhase.EXHAUSTED -> PresentationPhase.EXHAUSTED
+            // 앱 enum 을 바꾸지 않도록 리버스모드는 기존 '자금소진' 으로 보낸다 (앱을 먼저 배포하지 않아도 된다)
+            DomainPhase.REVERSE -> PresentationPhase.EXHAUSTED
         }
 
         return InvestmentStatusResponse(

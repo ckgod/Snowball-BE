@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 class SyncStrategyUseCaseTest {
 
     private val soxl = InvestmentStatus(
-        ticker = "SOXL", totalInvested = 10748.83, oneTimeAmount = 390.0, initialCapital = 11700.0,
+        ticker = "SOXL", totalInvested = 10748.83, initialCapital = 11700.0, tValue = 27.57, cash = 951.17,
         division = 30, avgPrice = 85.9906, quantity = 125, targetRate = 20.0, realizedTotalProfit = 1061.59,
         updatedAt = "", starMode = StarMode.P1_2
     )
