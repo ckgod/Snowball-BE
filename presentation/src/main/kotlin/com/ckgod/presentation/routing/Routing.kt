@@ -2,6 +2,7 @@ package com.ckgod.presentation.routing
 
 import com.ckgod.domain.repository.AccountRepository
 import com.ckgod.domain.repository.InvestmentStatusRepository
+import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
 import com.ckgod.domain.usecase.BacktestUseCase
@@ -22,6 +23,7 @@ fun Application.configureRouting(
     investmentStatusRepository: InvestmentStatusRepository,
     tradeHistoryRepository: TradeHistoryRepository,
     stockRepository: StockRepository,
+    priceHistoryRepository: StockPriceHistoryRepository,
     accountRepository: AccountRepository,
     backtestUseCase: BacktestUseCase,
     manageOrdersUseCase: ManageOrdersUseCase,
@@ -31,7 +33,7 @@ fun Application.configureRouting(
     routing {
         route("/sb") {
             get("/home/status") {
-                mainStatusRoute(investmentStatusRepository, stockRepository)
+                mainStatusRoute(investmentStatusRepository, stockRepository, priceHistoryRepository)
             }
             get("/account/status") {
                 accountRoutes(investmentStatusRepository, accountRepository, stockRepository)
@@ -46,7 +48,8 @@ fun Application.configureRouting(
                 stockDetailRoutes(
                     tradeHistoryRepository,
                     investmentStatusRepository,
-                    stockRepository
+                    stockRepository,
+                    priceHistoryRepository
                 )
             }
             post("/backtest") {

@@ -10,6 +10,7 @@ import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
 import com.ckgod.domain.strategy.OrderPlanner
+import com.ckgod.domain.strategy.recentCloses
 import com.ckgod.domain.utils.systemKstClock
 import org.slf4j.LoggerFactory
 import java.time.LocalDateTime
@@ -70,7 +71,7 @@ class PlaceStrategyOrdersUseCase(
         if (resolved.mode != status.mode) {
             logger.info("[PlaceStrategyOrders] [$ticker] 모드 전환: ${status.mode} -> ${resolved.mode} (T=${resolved.tValue}, 종가=$basePrice, 평단=${status.avgPrice})")
         }
-        val recentCloses = if (resolved.mode == StrategyMode.REVERSE) recentCloses(ticker, basePrice) else emptyList()
+        val recentCloses = if (resolved.mode == StrategyMode.REVERSE) priceHistoryRepository.recentCloses(ticker, basePrice) else emptyList()
 
         val plan = OrderPlanner.plan(resolved, basePrice, currentQuantity, recentCloses)
         plan.notes.forEach { logger.info("[PlaceStrategyOrders] [$ticker] $it") }
@@ -103,19 +104,6 @@ class PlaceStrategyOrdersUseCase(
         investmentStatusRepository.save(resolved.copy(reverseDays = reverseDays))
 
         return OrderResult(ticker, basePrice, plan.buyOrders, plan.sellOrders)
-    }
-
-    /**
-     * 리버스 별지점용 최근 종가 (오래된 순, 마지막이 직전 거래일).
-     * 가격 기록은 새벽에 모으므로 직전 거래일 종가가 아직 없을 수 있다. 그러면 KIS 전일 종가를 붙인다.
-     */
-    private suspend fun recentCloses(ticker: String, basePrice: Double): List<Double> {
-        val closes = runCatching { priceHistoryRepository.getRecentPrices(ticker, 10) }
-            .onFailure { logger.error("[PlaceStrategyOrders] [$ticker] 최근 가격 조회 실패", it) }
-            .getOrDefault(emptyList())
-            .sortedBy { it.date }
-            .map { it.close }
-        return if (closes.isEmpty() || kotlin.math.abs(closes.last() - basePrice) > 0.011) closes + basePrice else closes
     }
 
     data class OrderResult(

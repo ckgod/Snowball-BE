@@ -1,6 +1,7 @@
 package com.ckgod.presentation.routing
 
 import com.ckgod.domain.repository.InvestmentStatusRepository
+import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
 import com.ckgod.presentation.mapper.InvestmentStatusMapper
@@ -15,6 +16,7 @@ suspend fun RoutingContext.stockDetailRoutes(
     tradeHistoryRepository: TradeHistoryRepository,
     investmentStateRepository: InvestmentStatusRepository,
     stockRepository: StockRepository,
+    priceHistoryRepository: StockPriceHistoryRepository,
 ) {
     val ticker = call.request.queryParameters["ticker"]
     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
@@ -27,7 +29,7 @@ suspend fun RoutingContext.stockDetailRoutes(
         return
     }
     val histories = tradeHistoryRepository.findByTicker(ticker, limit)
-    val status = investmentStateRepository.get(ticker)?.let { InvestmentStatusMapper.toResponse(it, stockRepository) }
+    val status = investmentStateRepository.get(ticker)?.let { InvestmentStatusMapper.toResponse(it, stockRepository, priceHistoryRepository) }
 
     call.respond(
         HttpStatusCode.OK,
