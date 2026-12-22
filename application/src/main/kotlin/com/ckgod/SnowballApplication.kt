@@ -5,6 +5,7 @@ import com.ckgod.database.DatabaseFactory
 import com.ckgod.di.configureKoin
 import com.ckgod.domain.repository.AccountRepository
 import com.ckgod.domain.repository.InvestmentStatusRepository
+import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.domain.repository.TradeHistoryRepository
 import com.ckgod.domain.usecase.BacktestUseCase
@@ -59,6 +60,7 @@ fun Application.mainModule() {
     val investmentStatusRepository by inject<InvestmentStatusRepository>()
     val tradeHistoryRepository by inject<TradeHistoryRepository>()
     val stockRepository by inject<StockRepository>()
+    val priceHistoryRepository by inject<StockPriceHistoryRepository>()
     val accountRepository by inject<AccountRepository>()
     val manageOrdersUseCase: ManageOrdersUseCase by inject()
     val placeOrderUseCase: PlaceOrderUseCase by inject()
@@ -76,6 +78,7 @@ fun Application.mainModule() {
         investmentStatusRepository = investmentStatusRepository,
         tradeHistoryRepository = tradeHistoryRepository,
         stockRepository = stockRepository,
+        priceHistoryRepository = priceHistoryRepository,
         accountRepository = accountRepository,
         backtestUseCase = backtestUseCase,
         manageOrdersUseCase = manageOrdersUseCase,

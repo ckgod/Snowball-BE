@@ -1,6 +1,7 @@
 package com.ckgod.presentation.routing
 
 import com.ckgod.domain.repository.InvestmentStatusRepository
+import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import com.ckgod.presentation.mapper.InvestmentStatusMapper
 import com.ckgod.snowball.model.HomeTabResponse
@@ -13,7 +14,8 @@ import kotlinx.coroutines.coroutineScope
 
 suspend fun RoutingContext.mainStatusRoute(
     investmentStatusRepository: InvestmentStatusRepository,
-    stockRepository: StockRepository
+    stockRepository: StockRepository,
+    priceHistoryRepository: StockPriceHistoryRepository
 ) {
     val ticker = call.request.queryParameters["ticker"]
 
@@ -28,7 +30,7 @@ suspend fun RoutingContext.mainStatusRoute(
             return
         }
 
-        call.respond(HttpStatusCode.OK, InvestmentStatusMapper.toResponse(status, stockRepository))
+        call.respond(HttpStatusCode.OK, InvestmentStatusMapper.toResponse(status, stockRepository, priceHistoryRepository))
     } else {
         val allStatuses = investmentStatusRepository.findAll()
 
@@ -44,7 +46,7 @@ suspend fun RoutingContext.mainStatusRoute(
         val responses = coroutineScope {
             allStatuses.map { status ->
                 totalProfit += status.realizedTotalProfit
-                async { InvestmentStatusMapper.toResponse(status, stockRepository) }
+                async { InvestmentStatusMapper.toResponse(status, stockRepository, priceHistoryRepository) }
             }.awaitAll()
         }
 
