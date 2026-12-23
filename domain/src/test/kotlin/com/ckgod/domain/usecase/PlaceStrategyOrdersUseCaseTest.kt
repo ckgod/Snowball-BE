@@ -7,6 +7,10 @@ import com.ckgod.domain.repository.AccountRepository
 import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import kotlinx.coroutines.runBlocking
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -14,12 +18,17 @@ import kotlin.test.assertTrue
 class PlaceStrategyOrdersUseCaseTest {
 
     /** 2026-10-14 SOXL 상황: 평단 146.08, 전일 종가 127.57, 프리장 호가 약 125.96 */
-    private class FakeStockRepository(private val previousClose: Double, private val live: Double) : StockRepository {
+    private class FakeStockRepository(
+        private val previousClose: Double,
+        private val live: Double,
+        private val daily: List<DailyClose> = emptyList()
+    ) : StockRepository {
         val sent = mutableListOf<OrderRequest>()
         override suspend fun getCurrentPrice(stockCode: String, includeDayMarket: Boolean) = MarketPrice(
             ticker = stockCode, price = live.toString(), previousClose = previousClose.toString(), changeRate = "0",
             open = "0", high = "0", low = "0", volume = "0", krwPrice = "0", krwChangeAmount = "0", exchangeRate = "1450"
         )
+        override suspend fun getDailyCloses(stockCode: String) = daily
         override suspend fun getExchangeRate() = 1450.0
         override suspend fun postOrder(buyOrders: List<OrderRequest>, sellOrders: List<OrderRequest>): OrderSubmission {
             val all = buyOrders + sellOrders
@@ -42,23 +51,31 @@ class PlaceStrategyOrdersUseCaseTest {
 
     private fun statusRepo(status: InvestmentStatus = soxl) = BacktestInvestmentStatusRepository().apply { initialize(status) }
 
-    /** 가격 기록은 새벽에 모으므로 직전 거래일(전일 종가) 행이 아직 없는 상태 */
-    private class Prices(private val closes: List<Double>) : StockPriceHistoryRepository {
+    private object NoRecords : StockPriceHistoryRepository {
         override suspend fun getPriceByDate(ticker: String, date: kotlinx.datetime.LocalDate) = null
         override suspend fun getPriceRange(ticker: String, startDate: kotlinx.datetime.LocalDate, endDate: kotlinx.datetime.LocalDate) = emptyList<StockPriceHistory>()
         override suspend fun getLatestPrice(ticker: String) = null
         override suspend fun getAllPricesByDate(date: kotlinx.datetime.LocalDate) = emptyList<StockPriceHistory>()
-        override suspend fun getRecentPrices(ticker: String, days: Int) = closes.mapIndexed { i, close ->
-            val now = kotlinx.datetime.LocalDateTime(2026, 12, 1, 0, 0)
-            StockPriceHistory(
-                ticker = ticker, date = kotlinx.datetime.LocalDate(2026, 12, 1 + i), open = close, high = close, low = close,
-                close = close, adjClose = close, volume = 0, createdAt = now, updatedAt = now
-            )
-        }
+        override suspend fun getRecentPrices(ticker: String, days: Int) = emptyList<StockPriceHistory>()
     }
 
-    private fun useCase(stock: StockRepository, statuses: BacktestInvestmentStatusRepository, histories: BacktestTradeHistoryRepository = BacktestTradeHistoryRepository(), rejecting: OrderRejectionChecker = checker(), prices: StockPriceHistoryRepository = Prices(emptyList())) =
-        PlaceStrategyOrdersUseCase(stock, account, statuses, histories, rejecting, prices)
+    /** 2026-12-23(수) 18:05 KST */
+    private val clock = Clock.fixed(Instant.parse("2026-12-23T09:05:00Z"), ZoneId.of("Asia/Seoul"))
+
+    /** SOXL 실제 종가. 마지막은 장이 열리기 전의 당일 행이라 평균에 들어가면 안 된다 */
+    private val soxlDaily = listOf(
+        "2026-12-15" to 30.14, "2026-12-16" to 35.96, "2026-12-17" to 45.10, "2026-12-18" to 45.27,
+        "2026-12-21" to 44.24, "2026-12-22" to 38.15, "2026-12-23" to 39.99
+    ).map { (date, close) -> DailyClose(LocalDate.parse(date), close) }
+
+    private val reverseSoxl = InvestmentStatus(
+        ticker = "SOXL", totalInvested = 8458.07, initialCapital = 11700.0, division = 30, avgPrice = 59.9863, quantity = 141,
+        targetRate = 20.0, realizedTotalProfit = 0.0, updatedAt = "", starMode = StarMode.P1_2, tValue = 28.178, cash = 433.45,
+        mode = StrategyMode.REVERSE, reverseDays = 2
+    )
+
+    private fun useCase(stock: StockRepository, statuses: BacktestInvestmentStatusRepository, histories: BacktestTradeHistoryRepository = BacktestTradeHistoryRepository(), rejecting: OrderRejectionChecker = checker()) =
+        PlaceStrategyOrdersUseCase(stock, account, statuses, histories, rejecting, NoRecords, clock)
 
     @Test
     fun `LOC 매수가는 전일 종가의 115% (큰수) 를 넘지 않는다`() = runBlocking {
@@ -87,18 +104,32 @@ class PlaceStrategyOrdersUseCaseTest {
     }
 
     @Test
-    fun `리버스 둘째 날 별지점은 가격 기록에 전일 종가를 붙여 최근 5일 평균으로 잡는다`() = runBlocking {
-        val stock = FakeStockRepository(previousClose = 100.0, live = 100.0)
-        val statuses = statusRepo(soxl.copy(tValue = 38.0, cash = 4000.0, mode = StrategyMode.REVERSE, reverseDays = 1, avgPrice = 200.0))
-        useCase(stock, statuses, prices = Prices(listOf(90.0, 96.0, 98.0, 102.0, 104.0)))("SOXL")
+    fun `리버스 둘째 날부터 최근 5거래일 종가 평균을 별지점으로 잡는다`() = runBlocking {
+        val stock = FakeStockRepository(previousClose = 38.15, live = 39.0, daily = soxlDaily)
+        val statuses = statusRepo(reverseSoxl)
+        useCase(stock, statuses)("SOXL")
 
-        // 최근 5개 = 96, 98, 102, 104, 100(전일 종가) → 100.00
-        val sell = stock.sent.filter { it.side == OrderSide.SELL }
-        assertEquals(emptyList(), sell)  // 16 * 2 / 40 = 0 주
+        // (35.96 + 45.10 + 45.27 + 44.24 + 38.15) / 5 = 41.744
         val mainBuy = stock.sent.first { it.role == OrderRole.REVERSE_BUY }
-        assertEquals(99.99, mainBuy.price)
-        assertEquals(10, mainBuy.quantity)  // 4000 / 4 / 99.99
-        assertEquals(2, statuses.get("SOXL")!!.reverseDays)
+        assertEquals(41.73, mainBuy.price)
+        assertEquals(2, mainBuy.quantity)  // 433.45 / 4 / 41.73
+        assertEquals(listOf(36.12, 27.09, 21.67, 18.06), stock.sent.filter { it.role == OrderRole.LADDER_BUY }.map { it.price })
+        assertEquals(3, statuses.get("SOXL")!!.reverseDays)
+    }
+
+    @Test
+    fun `최근 종가가 모자라면 주문을 내지 않고 사유를 거래 내역에 남긴다`() = runBlocking {
+        val stock = FakeStockRepository(previousClose = 38.15, live = 39.0, daily = emptyList())
+        val statuses = statusRepo(reverseSoxl)
+        val histories = BacktestTradeHistoryRepository()
+        useCase(stock, statuses, histories)("SOXL")
+
+        assertEquals(emptyList(), stock.sent)
+        assertEquals(reverseSoxl, statuses.get("SOXL"))
+        val skipped = histories.findByTicker("SOXL").single()
+        assertEquals(OrderStatus.REJECTED, skipped.status)
+        assertEquals(0, skipped.orderQuantity)
+        assertEquals(null, skipped.role)
     }
 
     @Test

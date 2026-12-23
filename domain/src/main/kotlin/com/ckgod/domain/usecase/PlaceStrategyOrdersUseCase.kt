@@ -2,6 +2,9 @@ package com.ckgod.domain.usecase
 
 import com.ckgod.domain.model.InvestmentStatus
 import com.ckgod.domain.model.OrderRequest
+import com.ckgod.domain.model.OrderSide
+import com.ckgod.domain.model.OrderStatus
+import com.ckgod.domain.model.OrderType
 import com.ckgod.domain.model.StrategyMode
 import com.ckgod.domain.model.TradeHistory
 import com.ckgod.domain.repository.AccountRepository
@@ -71,7 +74,11 @@ class PlaceStrategyOrdersUseCase(
         if (resolved.mode != status.mode) {
             logger.info("[PlaceStrategyOrders] [$ticker] 모드 전환: ${status.mode} -> ${resolved.mode} (T=${resolved.tValue}, 종가=$basePrice, 평단=${status.avgPrice})")
         }
-        val recentCloses = if (resolved.mode == StrategyMode.REVERSE) priceHistoryRepository.recentCloses(ticker, basePrice) else emptyList()
+        // 리버스 첫날은 MOC 라 별지점이 필요 없다
+        val recentCloses = if (resolved.mode == StrategyMode.REVERSE && resolved.reverseDays > 0) {
+            recentCloses(ticker, basePrice, stockRepository, priceHistoryRepository, clock.instant())
+                ?: return skip(resolved, currentAvgPrice, "최근 5거래일 종가를 다 모으지 못해 오늘 주문을 내지 않음")
+        } else emptyList()
 
         val plan = OrderPlanner.plan(resolved, basePrice, currentQuantity, recentCloses)
         plan.notes.forEach { logger.info("[PlaceStrategyOrders] [$ticker] $it") }
@@ -104,6 +111,30 @@ class PlaceStrategyOrdersUseCase(
         investmentStatusRepository.save(resolved.copy(reverseDays = reverseDays))
 
         return OrderResult(ticker, basePrice, plan.buyOrders, plan.sellOrders)
+    }
+
+    /** 틀린 가격으로 주문하느니 하루 쉰다. 앱 거래 내역에 0주 거부로 남겨 보이게 한다 */
+    private suspend fun skip(status: InvestmentStatus, avgPrice: Double, reason: String): OrderResult? {
+        logger.error("[PlaceStrategyOrders] [${status.ticker}] 주문 중단 - $reason")
+        val now = LocalDateTime.now(clock)
+        tradeHistoryRepository.save(
+            TradeHistory(
+                ticker = status.ticker,
+                orderNo = "",
+                orderSide = OrderSide.SELL,
+                orderType = OrderType.LOC,
+                orderPrice = 0.0,
+                orderQuantity = 0,
+                orderTime = now,
+                status = OrderStatus.REJECTED,
+                avgPrice = avgPrice,
+                failReason = reason,
+                tValue = status.tValue,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        return null
     }
 
     data class OrderResult(

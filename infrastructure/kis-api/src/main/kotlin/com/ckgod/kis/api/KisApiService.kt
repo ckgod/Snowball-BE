@@ -9,6 +9,7 @@ import com.ckgod.kis.spec.KisApiSpec
 import com.ckgod.kis.request.KisModifyCancelRequest
 import com.ckgod.kis.request.KisOrderRequest
 import com.ckgod.kis.response.KisBalanceResponse
+import com.ckgod.kis.response.KisDailyPriceResponse
 import com.ckgod.kis.response.KisExecutionResponse
 import com.ckgod.kis.response.KisOpenOrderResponse
 import com.ckgod.kis.response.KisOrderResponse
@@ -99,6 +100,14 @@ class KisApiService(private val apiClient: KisApiClient) {
         return apiClient.request<KisPriceResponse, Unit>(
             spec = spec,
             queryParams = queryParams
+        )
+    }
+
+    suspend fun getDailyPrice(stockCode: String): KisDailyPriceResponse {
+        val spec = KisApiSpec.QuotationDailyPrice
+        return apiClient.request<KisDailyPriceResponse, Unit>(
+            spec = spec,
+            queryParams = spec.buildQuery(exchange = UsExchange.of(stockCode).regular, stockCode = stockCode)
         )
     }
 
