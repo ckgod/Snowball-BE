@@ -7,11 +7,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class KisExecutionResponse(
     @SerialName("rt_cd") val returnCode: String,
-    @SerialName("msg_cd") val messageCode: String,
-    @SerialName("msg1") val message: String,
-    @SerialName("output") val output: List<ExecutionResponse>,
-    @SerialName("ctx_area_fk200") val fKey: String,
-    @SerialName("ctx_area_nk200") val nKey: String
+    @SerialName("msg_cd") val messageCode: String = "",
+    @SerialName("msg1") val message: String = "",
+    @SerialName("output") val output: List<ExecutionResponse> = emptyList(),
+    @SerialName("ctx_area_fk200") val fKey: String = "",
+    @SerialName("ctx_area_nk200") val nKey: String = ""
 ) {
     @Serializable
     data class ExecutionResponse(

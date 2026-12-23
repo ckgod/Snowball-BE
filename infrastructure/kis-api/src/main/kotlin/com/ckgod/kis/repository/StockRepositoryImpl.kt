@@ -42,7 +42,9 @@ class StockRepositoryImpl(private val kisApiService: KisApiService) : StockRepos
     override suspend fun postOrder(buyOrders: List<OrderRequest>, sellOrders: List<OrderRequest>): OrderSubmission {
         return coroutineScope {
             val sellResults = sellOrders.map { order -> async { submit(order) } }.awaitAll()
-            val buyResults = buyOrders.map { order -> async { submit(order) } }.awaitAll()
+            // 매수는 받은 순서(본 매수 → 사다리)대로 하나씩 보낸다. 한꺼번에 보내면 주문가능금액이 모자랄 때
+            // 사다리가 먼저 접수되고 본 매수가 거부될 수 있다
+            val buyResults = buyOrders.map { order -> submit(order) }
             val results = sellResults + buyResults
 
             OrderSubmission(

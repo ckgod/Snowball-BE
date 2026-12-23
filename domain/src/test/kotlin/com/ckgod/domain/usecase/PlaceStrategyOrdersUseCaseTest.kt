@@ -4,12 +4,14 @@ import com.ckgod.domain.backtest.BacktestInvestmentStatusRepository
 import com.ckgod.domain.backtest.BacktestTradeHistoryRepository
 import com.ckgod.domain.model.*
 import com.ckgod.domain.repository.AccountRepository
+import com.ckgod.domain.repository.ExecutionRepository
 import com.ckgod.domain.repository.StockPriceHistoryRepository
 import com.ckgod.domain.repository.StockRepository
 import kotlinx.coroutines.runBlocking
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -51,6 +53,10 @@ class PlaceStrategyOrdersUseCaseTest {
 
     private fun statusRepo(status: InvestmentStatus = soxl) = BacktestInvestmentStatusRepository().apply { initialize(status) }
 
+    private object NoExecutions : ExecutionRepository {
+        override suspend fun getExecutionList(startDate: String, endDate: String) = emptyList<ExecutionInfo>()
+    }
+
     private object NoRecords : StockPriceHistoryRepository {
         override suspend fun getPriceByDate(ticker: String, date: kotlinx.datetime.LocalDate) = null
         override suspend fun getPriceRange(ticker: String, startDate: kotlinx.datetime.LocalDate, endDate: kotlinx.datetime.LocalDate) = emptyList<StockPriceHistory>()
@@ -74,8 +80,11 @@ class PlaceStrategyOrdersUseCaseTest {
         mode = StrategyMode.REVERSE, reverseDays = 2
     )
 
-    private fun useCase(stock: StockRepository, statuses: BacktestInvestmentStatusRepository, histories: BacktestTradeHistoryRepository = BacktestTradeHistoryRepository(), rejecting: OrderRejectionChecker = checker()) =
-        PlaceStrategyOrdersUseCase(stock, account, statuses, histories, rejecting, NoRecords, clock)
+    private fun useCase(stock: StockRepository, statuses: BacktestInvestmentStatusRepository, histories: BacktestTradeHistoryRepository = BacktestTradeHistoryRepository(), rejecting: OrderRejectionChecker = checker(), executions: ExecutionRepository = NoExecutions) =
+        PlaceStrategyOrdersUseCase(
+            stock, account, statuses, histories, rejecting, NoRecords,
+            SyncStrategyUseCase(account, statuses, executions, histories, clock), clock
+        )
 
     @Test
     fun `LOC 매수가는 전일 종가의 115% (큰수) 를 넘지 않는다`() = runBlocking {
@@ -130,6 +139,46 @@ class PlaceStrategyOrdersUseCaseTest {
         assertEquals(OrderStatus.REJECTED, skipped.status)
         assertEquals(0, skipped.orderQuantity)
         assertEquals(null, skipped.role)
+    }
+
+    /** 12-22 에 산 3주가 아직 장부에 없는 상태 */
+    private val unsettled = reverseSoxl.copy(tValue = 27.5706667, cash = 547.90, lastSettledDate = "2026-12-21")
+    private suspend fun boughtYesterday() = BacktestTradeHistoryRepository().apply {
+        save(
+            TradeHistory(
+                ticker = "SOXL", orderNo = "B1", orderSide = OrderSide.BUY, orderType = OrderType.LOC, orderPrice = 40.13,
+                orderQuantity = 3, orderTime = LocalDateTime.of(2026, 12, 22, 18, 5), tValue = 27.57, role = OrderRole.REVERSE_BUY
+            )
+        )
+    }
+
+    @Test
+    fun `새벽 정산이 빠졌으면 주문 전에 반영하고 그 값으로 주문한다`() = runBlocking {
+        val stock = FakeStockRepository(previousClose = 38.15, live = 39.0, daily = soxlDaily)
+        val statuses = statusRepo(unsettled)
+        val executions = object : ExecutionRepository {
+            override suspend fun getExecutionList(startDate: String, endDate: String) =
+                listOf(ExecutionInfo("SOXL", "B1", filledPrice = 38.15, filledQuantity = 3.0, orderQuantity = 3.0))
+        }
+        useCase(stock, statuses, boughtYesterday(), executions = executions)("SOXL")
+
+        val after = statuses.get("SOXL")!!
+        assertEquals(28.178, after.tValue, 1e-4)
+        assertEquals(433.45, after.cash, 1e-9)
+        assertEquals("2026-12-22", after.lastSettledDate)
+        assertEquals(2, stock.sent.first { it.role == OrderRole.REVERSE_BUY }.quantity)  // 433.45 / 4 / 41.73. 반영 전 잔금이면 3주
+    }
+
+    @Test
+    fun `지난 체결을 끝내 반영하지 못하면 주문을 내지 않는다`() = runBlocking {
+        val stock = FakeStockRepository(previousClose = 38.15, live = 39.0, daily = soxlDaily)
+        val statuses = statusRepo(unsettled)
+        val histories = boughtYesterday()
+        useCase(stock, statuses, histories)("SOXL")  // 체결 내역이 비어서 온다
+
+        assertEquals(emptyList(), stock.sent)
+        assertEquals(unsettled, statuses.get("SOXL"))
+        assertEquals(OrderStatus.REJECTED, histories.findByTicker("SOXL").single { it.role == null }.status)
     }
 
     @Test
