@@ -1,6 +1,7 @@
 package com.ckgod.domain.model
 
 import com.ckgod.domain.utils.roundTo2Decimal
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 /**
@@ -27,6 +28,9 @@ data class InvestmentStatus(
     val reverseDays: Int = 0,        // 리버스모드에서 주문을 낸 날 수. 0 이면 다음 주문이 리버스 첫날(MOC 매도)
     val lastSettledDate: String? = null // T·잔금에 반영한 마지막 주문일 (같은 날 두 번 정산 방지)
 ) {
+
+    /** [date] 까지의 주문이 T·잔금에 반영됐는지. 정산한 적 없는 새 종목은 반영할 것이 없다 */
+    fun isSettledThrough(date: LocalDate): Boolean = lastSettledDate == null || LocalDate.parse(lastSettledDate) >= date
 
     /** 일반모드 1회 매수금 = 잔금 / (분할 - T) */
     val oneTimeAmount: Double

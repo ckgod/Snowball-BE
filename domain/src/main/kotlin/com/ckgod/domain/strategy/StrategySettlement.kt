@@ -56,9 +56,14 @@ object StrategySettlement {
         val isReverseDay = orders.any { it.role!!.isReverse }
         val newT = if (isReverseDay) reverseT(status, filled) else normalT(status.tValue, orders, filled)
 
+        // 첫날 MOC 가 거부·취소돼 하나도 안 팔렸으면 다음 주문이 다시 첫날이다
+        val mocOrders = orders.filter { it.role == OrderRole.REVERSE_MOC }
+        val mocMissed = mocOrders.isNotEmpty() && mocOrders.none { it.isFilled() }
+
         return status.copy(
             tValue = newT,
             cash = status.cash + cashDelta,
+            reverseDays = if (mocMissed) 0 else status.reverseDays,
             lastSettledDate = orderDate
         )
     }
