@@ -36,6 +36,24 @@ sealed class KisApiSpec(
         )
     }
 
+    /** 해외주식 기간별시세. 최근 100거래일을 최신순으로 준다 */
+    data object QuotationDailyPrice : KisApiSpec(
+        method = HttpMethod.Get,
+        path = "/uapi/overseas-price/v1/quotations/dailyprice",
+        realTrId = "HHDFS76240000",
+        mockTrId = "HHDFS76240000",
+        description = "해외주식 기간별시세"
+    ) {
+        fun buildQuery(exchange: String, stockCode: String): Map<String, String> = mapOf(
+            "AUTH" to "",
+            "EXCD" to exchange,
+            "SYMB" to stockCode,
+            "GUBN" to "0",  // 일별
+            "BYMD" to "",   // 비우면 오늘까지
+            "MODP" to "0"   // 1 이면 배당만큼 지난 종가를 낮춰 준다
+        )
+    }
+
     data object InquireBalance : KisApiSpec(
         method = HttpMethod.Get,
         path = "/uapi/overseas-stock/v1/trading/inquire-balance",

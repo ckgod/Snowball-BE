@@ -16,6 +16,7 @@ class PlaceOrderUseCaseTest {
     private class FakeStockRepository(private val reject: String? = null) : StockRepository {
         val sent = mutableListOf<OrderRequest>()
         override suspend fun getCurrentPrice(stockCode: String, includeDayMarket: Boolean): MarketPrice? = null
+        override suspend fun getDailyCloses(stockCode: String) = emptyList<DailyClose>()
         override suspend fun getExchangeRate() = 1450.0
         override suspend fun postOrder(buyOrders: List<OrderRequest>, sellOrders: List<OrderRequest>): OrderSubmission {
             val order = (buyOrders + sellOrders).single()

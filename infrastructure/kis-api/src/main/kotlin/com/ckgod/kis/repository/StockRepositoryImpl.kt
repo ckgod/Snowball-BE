@@ -1,5 +1,6 @@
 package com.ckgod.kis.repository
 
+import com.ckgod.domain.model.DailyClose
 import com.ckgod.domain.model.MarketPrice
 import com.ckgod.domain.model.OrderOutcome
 import com.ckgod.domain.model.OrderRequest
@@ -28,6 +29,9 @@ class StockRepositoryImpl(private val kisApiService: KisApiService) : StockRepos
 
         return kisData.output?.toDomain(stockCode)
     }
+
+    override suspend fun getDailyCloses(stockCode: String): List<DailyClose> =
+        kisApiService.getDailyPrice(stockCode).toDomain()
 
     override suspend fun getExchangeRate(): Double {
         val rate = kisApiService.getMarketCurrentPrice("TQQQ").output?.exchangeRate?.toDoubleOrNull()

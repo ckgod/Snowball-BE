@@ -10,6 +10,7 @@ import com.ckgod.domain.model.TradePhase as DomainPhase
 import com.ckgod.snowball.model.TradePhase as PresentationPhase
 import com.ckgod.domain.utils.roundTo2Decimal
 import com.ckgod.snowball.model.InvestmentStatusResponse
+import java.time.Instant
 
 object InvestmentStatusMapper {
     /**
@@ -19,13 +20,14 @@ object InvestmentStatusMapper {
     suspend fun toResponse(
         status: InvestmentStatus,
         stockRepository: StockRepository,
-        priceHistoryRepository: StockPriceHistoryRepository
+        priceHistoryRepository: StockPriceHistoryRepository,
+        now: Instant = Instant.now()
     ): InvestmentStatusResponse {
         val marketPrice = stockRepository.getCurrentPrice(status.ticker, includeDayMarket = true)
         val basePrice = marketPrice?.previousClose?.toDoubleOrNull() ?: 0.0
         val resolved = status.resolveModeForOrder(basePrice)
         val reversePlan = if (resolved.mode == StrategyMode.REVERSE) {
-            val closes = priceHistoryRepository.recentCloses(status.ticker, basePrice)
+            val closes = recentCloses(status.ticker, basePrice, stockRepository, priceHistoryRepository, now).orEmpty()
             OrderPlanner.plan(resolved, basePrice.takeIf { it > 0.0 } ?: closes.lastOrNull() ?: 0.0, resolved.quantity, closes)
         } else null
         return toResponse(
