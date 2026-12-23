@@ -16,6 +16,7 @@ import com.ckgod.domain.strategy.OrderPlanner
 import com.ckgod.domain.strategy.recentCloses
 import com.ckgod.domain.utils.systemKstClock
 import org.slf4j.LoggerFactory
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.Clock
 
@@ -30,6 +31,7 @@ class PlaceStrategyOrdersUseCase(
     private val tradeHistoryRepository: TradeHistoryRepository,
     private val rejectionChecker: OrderRejectionChecker,
     private val priceHistoryRepository: StockPriceHistoryRepository,
+    private val syncStrategyUseCase: SyncStrategyUseCase,
     private val clock: Clock = systemKstClock
 ) {
     private val logger = LoggerFactory.getLogger(PlaceStrategyOrdersUseCase::class.java)
@@ -38,10 +40,12 @@ class PlaceStrategyOrdersUseCase(
     suspend operator fun invoke(ticker: String? = null): List<OrderResult> {
         logger.info("[PlaceStrategyOrders] 시작 - ticker: ${ticker ?: "전체"}")
 
-        val targets = if (ticker != null) {
-            listOfNotNull(investmentStatusRepository.get(ticker))
-        } else {
-            investmentStatusRepository.findAll()
+        var targets = findTargets(ticker)
+        if (targets.any { !it.isSettledThrough(yesterday()) }) {
+            logger.warn("[PlaceStrategyOrders] 반영되지 않은 체결이 있어 정산을 먼저 다시 시도")
+            runCatching { syncStrategyUseCase(ticker) }
+                .onFailure { logger.error("[PlaceStrategyOrders] 주문 전 정산 실패", it) }
+            targets = findTargets(ticker)
         }
         logger.info("[PlaceStrategyOrders] 대상 종목: ${targets.size}개")
 
@@ -55,8 +59,16 @@ class PlaceStrategyOrdersUseCase(
         }
     }
 
+    private suspend fun findTargets(ticker: String?): List<InvestmentStatus> =
+        if (ticker != null) listOfNotNull(investmentStatusRepository.get(ticker)) else investmentStatusRepository.findAll()
+
+    private fun yesterday(): LocalDate = LocalDate.now(clock).minusDays(1)
+
     private suspend fun placeFor(status: InvestmentStatus): OrderResult? {
         val ticker = status.ticker
+        if (!status.isSettledThrough(yesterday())) {
+            return skip(status, status.avgPrice, "지난 체결을 T·잔금에 반영하지 못해 오늘 주문을 내지 않음")
+        }
 
         // 기준가는 전일 정규장 종가다. 주문 시각(18:05 KST)엔 프리장이 열려 있어 현재가가 프리장 시세다.
         val marketPrice = stockRepository.getCurrentPrice(ticker)
@@ -113,7 +125,7 @@ class PlaceStrategyOrdersUseCase(
         return OrderResult(ticker, basePrice, plan.buyOrders, plan.sellOrders)
     }
 
-    /** 틀린 가격으로 주문하느니 하루 쉰다. 앱 거래 내역에 0주 거부로 남겨 보이게 한다 */
+    /** 틀린 값으로 주문하느니 하루 쉰다. 앱 거래 내역에 0주 거부로 남겨 보이게 한다 */
     private suspend fun skip(status: InvestmentStatus, avgPrice: Double, reason: String): OrderResult? {
         logger.error("[PlaceStrategyOrders] [${status.ticker}] 주문 중단 - $reason")
         val now = LocalDateTime.now(clock)

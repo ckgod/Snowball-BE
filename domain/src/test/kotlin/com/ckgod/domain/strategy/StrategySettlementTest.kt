@@ -65,6 +65,19 @@ class StrategySettlementTest {
     }
 
     @Test
+    fun `리버스 첫날 MOC 가 안 팔렸으면 다음 주문도 첫날이다`() {
+        val first = base.copy(tValue = 29.5, mode = StrategyMode.REVERSE, reverseDays = 1)
+        val missed = settle(first, order(OrderRole.REVERSE_MOC, OrderSide.SELL, 6))
+        assertEquals(0, missed.reverseDays)
+        assertEquals(29.5, missed.tValue)
+        assertEquals(1, settle(first, order(OrderRole.REVERSE_MOC, OrderSide.SELL, 6, 6)).reverseDays)
+
+        // 둘째 날부터는 별지점에 못 팔아도 정상이다
+        val second = first.copy(reverseDays = 2)
+        assertEquals(2, settle(second, order(OrderRole.REVERSE_SELL, OrderSide.SELL, 6)).reverseDays)
+    }
+
+    @Test
     fun `다 팔리면 사이클을 끝내고 원금으로 다시 시작한다 - 손실로 끝나면 남은 돈으로`() {
         val ended = base.copy(quantity = 0, mode = StrategyMode.REVERSE, reverseDays = 3)
         val profit = settle(ended, order(OrderRole.TARGET_SELL, OrderSide.SELL, 100, 100, 72.0))  // 5000 + 7200

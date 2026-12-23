@@ -61,6 +61,44 @@ class SyncStrategyUseCaseTest {
     }
 
     @Test
+    fun `지난 정산이 빠졌으면 밀린 주문일까지 반영하고 다시 돌려도 두 번 더하지 않는다`() = runBlocking {
+        val clock = Clock.fixed(ZonedDateTime.of(2026, 11, 18, 6, 20, 0, 0, ZoneId.of("Asia/Seoul")).toInstant(), ZoneId.of("Asia/Seoul"))
+        val histories = BacktestTradeHistoryRepository()
+        histories.save(sell("A", 80.0).copy(orderTime = LocalDateTime.of(2026, 11, 16, 18, 5), role = OrderRole.QUARTER_SELL))
+        histories.save(sell("B", 80.0).copy(orderTime = LocalDateTime.of(2026, 11, 17, 18, 5), role = OrderRole.QUARTER_SELL))
+        val statuses = BacktestInvestmentStatusRepository().apply { initialize(soxl.copy(lastSettledDate = "2026-11-15")) }
+        val executions = Executions(listOf(filled("A", price = 100.0, qty = 10.0), filled("B", price = 90.0, qty = 10.0)))
+        val account = Holding(HoldingStock("SOXL", "SOXL", 105.0, 85.9906, 0.0, 0.0, 9029.0))
+        val useCase = SyncStrategyUseCase(account, statuses, executions, histories, clock)
+
+        useCase()
+
+        assertEquals("20261116" to "20261117", executions.requested.single())
+        val after = statuses.get("SOXL")!!
+        assertEquals(27.57 * 0.75 * 0.75, after.tValue, 1e-9)
+        assertEquals(951.17 + 1000.0 + 900.0, after.cash, 1e-9)
+        assertEquals(soxl.realizedTotalProfit + 200.0 + 100.0, after.realizedTotalProfit, 1e-9)
+        assertEquals("2026-11-17", after.lastSettledDate)
+
+        useCase()
+        assertEquals(after, statuses.get("SOXL"))
+    }
+
+    @Test
+    fun `체결 결과를 못 받은 주문이 있으면 정산하지 않고 다음으로 미룬다`() = runBlocking {
+        val clock = Clock.fixed(ZonedDateTime.of(2026, 11, 17, 6, 20, 0, 0, ZoneId.of("Asia/Seoul")).toInstant(), ZoneId.of("Asia/Seoul"))
+        val histories = BacktestTradeHistoryRepository()
+        histories.save(sell("A", 80.0).copy(orderTime = LocalDateTime.of(2026, 11, 16, 18, 5), role = OrderRole.QUARTER_SELL))
+        val before = soxl.copy(lastSettledDate = "2026-11-15")
+        val statuses = BacktestInvestmentStatusRepository().apply { initialize(before) }
+        val account = Holding(HoldingStock("SOXL", "SOXL", 115.0, 85.9906, 0.0, 0.0, 9889.0))
+
+        SyncStrategyUseCase(account, statuses, Executions(emptyList()), histories, clock)()
+
+        assertEquals(before, statuses.get("SOXL"))
+    }
+
+    @Test
     fun `잔고 조회가 실패하면 투자 상태를 덮어쓰지 않는다`() = runBlocking {
         val statuses = BacktestInvestmentStatusRepository().apply { initialize(soxl) }
         val useCase = SyncStrategyUseCase(FailingAccount(), statuses, Executions(emptyList()), BacktestTradeHistoryRepository())
