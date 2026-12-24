@@ -1,0 +1,26 @@
+# 운영 컨테이너에 깔려 있던 버전 그대로 고정(2026-12-24). 올릴 때는 가격 수집을 확인하고 한 번에 올린다
+beautifulsoup4==4.15.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+curl_cffi==0.17.1
+idna==3.22
+lxml==6.2.1
+mysql-connector-python==26.10.0
+numpy==2.5.5
+packaging==26.0
+pandas==3.1.2
+peewee==4.5.3
+platformdirs==4.14.10
+protobuf==7.37.0
+pycparser==3.12
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+pytz==2026.6
+requests==2.34.2
+soupsieve==4.1.4
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.0
+websockets==17.4
+yfinance==1.8.0

@@ -32,8 +32,9 @@ jobs:
           docker build -t trading-bot:test .
           echo "Docker 빌드 성공 - 배포 진행"
 
+      # 서버 SSH 키를 넘겨받는 액션이라 커밋으로 고정한다(태그·브랜치는 나중에 바뀔 수 있다)
       - name: Copy files to server
-        uses: appleboy/scp-action@master
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
         with:
           host: ${{ secrets.HOST }}
           username: ${{ secrets.USERNAME }}
@@ -43,7 +44,7 @@ jobs:
           strip_components: 0
 
       - name: Deploy on server
-        uses: appleboy/ssh-action@master
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.HOST }}
           username: ${{ secrets.USERNAME }}
