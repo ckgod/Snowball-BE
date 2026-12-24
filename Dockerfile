@@ -14,13 +14,9 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     python3 --version
 
-# 5. Python 패키지 설치
-RUN pip3 install --no-cache-dir --break-system-packages \
-        yfinance \
-        mysql-connector-python \
-        python-dotenv \
-        pandas \
-        numpy
+# 5. Python 패키지 설치 (버전 고정: requirements.txt)
+COPY scripts/requirements.txt /tmp/requirements.txt
+RUN pip3 install --no-cache-dir --no-deps --break-system-packages -r /tmp/requirements.txt
 
 # 6. Python 스크립트 복사
 COPY scripts/ /app/scripts/
